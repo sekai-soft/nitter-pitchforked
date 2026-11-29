@@ -11,6 +11,25 @@ const
   npCache = "x-np-cache"
   errorsToSkip = {null, doesntExist, tweetNotFound, timeout, unauthorized, badRequest}
 
+proc isAgeRestrictedProfileResponse*(js: JsonNode): bool =
+  if js.kind != JObject: return false
+  let userResult = select(js{"data", "user", "result"},
+                          js{"data", "user_result", "result"},
+                          js{"data", "user_result_by_screen_name", "result"})
+  if userResult{"__typename"}.getStr != "UserUnavailable":
+    return false
+
+  let message = userResult{"message"}.getStr
+  "age-restricted" in message or
+    (message.len == 0 and userResult{"reason"}.getStr.len == 0)
+
+proc isAgeRestrictedProfileResponse*(body: string): bool =
+  if not body.startsWith('{'): return false
+  try:
+    result = parseJson(body).isAgeRestrictedProfileResponse
+  except:
+    return false
+
 proc isCloudflareHtml*(body: string): bool =
   ## Detect Cloudflare HTML error pages returned instead of JSON
   if body.len < 14 or body[0] != '<': return false
@@ -193,6 +212,10 @@ template fetchImpl(result, fetchBody) {.dirty.} =
     raise e
   except BadClientError as e:
     raise e
+  except AgeRestrictedProfileError as e:
+    raise e
+  except NoSessionsError as e:
+    raise e
   except OSError as e:
     raise e
   except Exception as e:
@@ -202,34 +225,45 @@ template fetchImpl(result, fetchBody) {.dirty.} =
   finally:
     release(session)
 
-template retry(bod) {.dirty.} =
+template retry(requestBody) {.dirty.} =
   var session: Session
   var retrySuccess = false
   for i in 0 ..< maxRetries:
-    try:
+    for sessionIndex in 0 ..< sessionCount():
       session = nil
-      bod
-      retrySuccess = true
+      try:
+        session = await getAndValidateSession(req)
+        requestBody
+        retrySuccess = true
+        break
+      except AgeRestrictedProfileError:
+        echo "[sessions] Age restricted, retrying ", req.endpoint(session),
+             ", session: ", session.pretty
+      except NoSessionsError:
+        raise
+      except RateLimitError:
+        let api = if session.isNil: req.cookie.endpoint
+                  else: req.endpoint(session)
+        if session.isNil:
+          echo "[sessions] Rate limited, retrying ", api,
+               " request (", i, "/", maxRetries, ")..."
+        else:
+          echo "[sessions] Rate limited, retrying ", api,
+               " request (", i, "/", maxRetries, ")..., session: ", session.pretty
+        session = nil
+        break
+
+    if retrySuccess:
       break
-    except RateLimitError:
-      let api = if session.isNil: req.cookie.endpoint
-                else: req.endpoint(session)
-      if session.isNil:
-        echo "[sessions] Rate limited, retrying ", api,
-             " request (", i, "/", maxRetries, ")..."
-      else:
-        echo "[sessions] Rate limited, retrying ", api,
-             " request (", i, "/", maxRetries, ")..., session: ", session.pretty
-      session = nil
-      if retryDelayMs > 0:
-        await sleepAsync(retryDelayMs)
+    if retryDelayMs > 0:
+      await sleepAsync(retryDelayMs)
+
   if not retrySuccess:
     raise rateLimitError()
 
 proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
   retry:
     var body: string
-    session = await getAndValidateSession(req)
 
     let url = req.toUrl(session.kind)
 
@@ -240,6 +274,10 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
         echo resp.status, ": ", body, " --- url: ", url, ", session: ", session.pretty
         result = newJNull()
 
+      if result.isAgeRestrictedProfileResponse:
+        session.setAgeRestricted()
+        raise ageRestrictedProfileError()
+
       let error = result.getError
       if error != null and error notin errorsToSkip:
         echo "Fetch error, API: ", url.path, ", error: ", error, ", session: ", session.pretty
@@ -249,10 +287,13 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
 
 proc fetchRaw*(req: ApiReq): Future[string] {.async.} =
   retry:
-    session = await getAndValidateSession(req)
     let url = req.toUrl(session.kind)
 
     fetchImpl result:
+      if result.isAgeRestrictedProfileResponse:
+        session.setAgeRestricted()
+        raise ageRestrictedProfileError()
+
       if not (result.startsWith('{') or result.startsWith('[')):
         echo resp.status, ": ", result, " --- url: ", url, ", session: ", session.pretty
         result.setLen(0)
