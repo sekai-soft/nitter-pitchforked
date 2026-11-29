@@ -119,6 +119,9 @@ routes:
     resp Http403, showError(
       "No configured session can view this age-restricted profile.", cfg)
 
+  error TimelineUnavailableError:
+    resp Http503, showError("Profile timeline is temporarily unavailable. Try again later.", cfg)
+
   error RateLimitError:
     const link = a("another instance", href = instancesUrl)
     resp Http429, showError(
