@@ -20,8 +20,7 @@ proc isAgeRestrictedProfileResponse*(js: JsonNode): bool =
     return false
 
   let message = userResult{"message"}.getStr
-  "age-restricted" in message or
-    (message.len == 0 and userResult{"reason"}.getStr.len == 0)
+  "age-restricted" in message
 
 proc isAgeRestrictedProfileResponse*(body: string): bool =
   if not body.startsWith('{'): return false
