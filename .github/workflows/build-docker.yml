@@ -3,6 +3,8 @@ name: Docker
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - README.md
 
 concurrency:
   group: docker-publish-${{ github.ref }}
