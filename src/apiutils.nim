@@ -237,6 +237,8 @@ template retry(requestBody) {.dirty.} =
         retrySuccess = true
         break
       except AgeRestrictedProfileError:
+        if session.isNil:
+          raise
         echo "[sessions] Age restricted, retrying ", req.endpoint(session),
              ", session: ", session.pretty
       except NoSessionsError:
