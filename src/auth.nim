@@ -153,12 +153,6 @@ proc noSessionsError*(): ref NoSessionsError =
 proc ageRestrictedProfileError*(): ref AgeRestrictedProfileError =
   newException(AgeRestrictedProfileError, "no session can view age-restricted profiles")
 
-proc isProfileRequest*(req: ApiReq; session: Session): bool =
-  let operation = req.endpoint(session).split('/')[^1]
-  operation in ["UserByScreenName", "UserResultByScreenNameQuery", "UserByRestId",
-                "UserWithProfileTweetsQueryV2", "UserWithProfileTweetsAndRepliesQueryV2",
-                "UserProfileArticlesTimelineQuery", "MediaTimelineV2", "AboutAccountQuery"]
-
 proc isLimited(session: Session; req: ApiReq): bool =
   if session.isNil:
     return true
@@ -177,9 +171,16 @@ proc isLimited(session: Session; req: ApiReq): bool =
   else:
     return false
 
+proc rejectsProfileRequest*(session: Session; req: ApiReq): bool =
+  let operation = req.endpoint(session).split('/')[^1]
+  let isProfile = operation in ["UserByScreenName", "UserResultByScreenNameQuery", "UserByRestId",
+                                "UserWithProfileTweetsQueryV2", "UserWithProfileTweetsAndRepliesQueryV2",
+                                "UserProfileArticlesTimelineQuery", "MediaTimelineV2", "AboutAccountQuery"]
+  session.ageRestricted and isProfile
+
 proc isReady(session: Session; req: ApiReq): bool =
   not (session.isNil or session.pending > maxConcurrentReqs or session.isLimited(req) or
-       (req.isProfileRequest(session) and session.ageRestricted))
+       session.rejectsProfileRequest(req))
 
 proc invalidate*(session: var Session) =
   if session.isNil: return
@@ -195,14 +196,14 @@ proc release*(session: Session) =
   dec session.pending
 
 proc getSession*(req: ApiReq): Future[Session] {.async.} =
-  let candidates = sessionPool.filterIt(it.isReady(req))
-  if candidates.len == 0:
+  let readySessions = sessionPool.filterIt(it.isReady(req))
+  if readySessions.len == 0:
     log "no sessions available for API: ", req.cookie.endpoint
     if sessionPool.len > 0 and sessionPool.allIt(it.ageRestricted):
       raise ageRestrictedProfileError()
     raise noSessionsError()
 
-  result = candidates.sample()
+  result = readySessions.sample()
   inc result.pending
 
 proc sessionCount*(): int =
@@ -210,7 +211,7 @@ proc sessionCount*(): int =
 
 proc setAgeRestricted*(session: Session) =
   session.ageRestricted = true
-  log "profile unavailable for session: ", session.pretty
+  log "age restricted for session: ", session.pretty
 
 proc setLimited*(session: Session; req: ApiReq) =
   let api = req.endpoint(session)
