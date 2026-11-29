@@ -1,5 +1,5 @@
 #SPDX-License-Identifier: AGPL-3.0-only
-import std/[asyncdispatch, times, json, random, strutils, tables, packedsets, os]
+import std/[asyncdispatch, times, json, random, strutils, tables, packedsets, os, sequtils]
 import types, consts
 import experimental/parser/session
 
@@ -50,6 +50,7 @@ proc getSessionPoolHealth*(): JsonNode =
     oldest = now.int64
     newest = 0'i64
     average = 0'i64
+    ageRestricted = 0
     oauthTotal, cookieTotal = 0
     oauthLimited, cookieLimited = 0
 
@@ -64,6 +65,9 @@ proc getSessionPoolHealth*(): JsonNode =
     case session.kind
     of oauth: inc oauthTotal
     of cookie: inc cookieTotal
+
+    if session.ageRestricted:
+      inc ageRestricted
 
     if session.limited:
       limited.incl session.id
@@ -93,6 +97,7 @@ proc getSessionPoolHealth*(): JsonNode =
     "sessions": %*{
       "total": sessionPool.len,
       "limited": limited.card,
+      "ageRestricted": ageRestricted,
       "oauth": %*{"total": oauthTotal, "limited": oauthLimited},
       "cookie": %*{"total": cookieTotal, "limited": cookieLimited},
       "oldest": $fromUnix(oldest),
@@ -118,6 +123,9 @@ proc getSessionPoolDebug*(): JsonNode =
 
     if session.limited:
       sessionJson["limited"] = %true
+    if session.ageRestricted:
+      sessionJson["ageRestricted"] = %true
+      list[$session.id] = sessionJson
 
     for api in session.apis.keys:
       let
@@ -142,10 +150,12 @@ proc rateLimitError*(): ref RateLimitError =
 proc noSessionsError*(): ref NoSessionsError =
   newException(NoSessionsError, "no sessions available")
 
+proc ageRestrictedProfileError*(): ref AgeRestrictedProfileError =
+  newException(AgeRestrictedProfileError, "no session can view age-restricted profiles")
+
 proc isLimited(session: Session; req: ApiReq): bool =
   if session.isNil:
     return true
-
   let api = req.endpoint(session)
   if session.limited and api != graphUserTweetsV2:
     if (epochTime().int - session.limitedAt) > hourInSeconds:
@@ -161,8 +171,16 @@ proc isLimited(session: Session; req: ApiReq): bool =
   else:
     return false
 
+proc rejectsProfileRequest*(session: Session; req: ApiReq): bool =
+  let operation = req.endpoint(session).split('/')[^1]
+  let isProfile = operation in ["UserByScreenName", "UserResultByScreenNameQuery", "UserByRestId",
+                                "UserWithProfileTweetsQueryV2", "UserWithProfileTweetsAndRepliesQueryV2",
+                                "UserProfileArticlesTimelineQuery", "MediaTimelineV2", "AboutAccountQuery"]
+  session.ageRestricted and isProfile
+
 proc isReady(session: Session; req: ApiReq): bool =
-  not (session.isNil or session.pending > maxConcurrentReqs or session.isLimited(req))
+  not (session.isNil or session.pending > maxConcurrentReqs or session.isLimited(req) or
+       session.rejectsProfileRequest(req))
 
 proc invalidate*(session: var Session) =
   if session.isNil: return
@@ -178,18 +196,22 @@ proc release*(session: Session) =
   dec session.pending
 
 proc getSession*(req: ApiReq): Future[Session] {.async.} =
-  for i in 0 ..< sessionPool.len:
-    if result.isReady(req): break
-    result = sessionPool.sample()
-
-  if not result.isNil and result.isReady(req):
-    inc result.pending
-  else:
-    if result.isNil:
-      log "no sessions available for API: ", req.cookie.endpoint
-    else:
-      log "no sessions available for API: ", req.endpoint(result), ", last tried: ", result.pretty
+  let readySessions = sessionPool.filterIt(it.isReady(req))
+  if readySessions.len == 0:
+    log "no sessions available for API: ", req.cookie.endpoint
+    if sessionPool.len > 0 and sessionPool.allIt(it.ageRestricted):
+      raise ageRestrictedProfileError()
     raise noSessionsError()
+
+  result = readySessions.sample()
+  inc result.pending
+
+proc sessionCount*(): int =
+  sessionPool.len
+
+proc setAgeRestricted*(session: Session) =
+  session.ageRestricted = true
+  log "age restricted for session: ", session.pretty
 
 proc setLimited*(session: Session; req: ApiReq) =
   let api = req.endpoint(session)

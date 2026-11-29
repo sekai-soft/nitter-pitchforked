@@ -9,6 +9,7 @@ type
   NoSessionsError* = object of CatchableError
   InternalError* = object of CatchableError
   BadClientError* = object of CatchableError
+  AgeRestrictedProfileError* = object of CatchableError
 
   TimelineKind* {.pure.} = enum
     tweets, replies, media, articles
@@ -37,6 +38,7 @@ type
     pending*: int
     limited*: bool
     limitedAt*: int
+    ageRestricted*: bool
     apis*: Table[string, RateLimit]
     case kind*: SessionKind
     of oauth:

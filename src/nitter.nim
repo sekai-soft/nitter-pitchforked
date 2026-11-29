@@ -115,6 +115,10 @@ routes:
     echo error.exc.name, ": ", error.exc.msg
     resp Http500, showError("Network error occurred, please try again.", cfg)
 
+  error AgeRestrictedProfileError:
+    resp Http403, showError(
+      "No configured session can view this age-restricted profile.", cfg)
+
   error RateLimitError:
     const link = a("another instance", href = instancesUrl)
     resp Http429, showError(
