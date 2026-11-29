@@ -1,8 +1,8 @@
 name: Docker
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [master]
 
 concurrency:
   group: docker-publish-${{ github.ref }}
@@ -71,7 +71,7 @@ jobs:
           retention-days: 1
 
   # Combine the per-arch digests into one multi-arch manifest so that
-  # pulling the release tag serves the right image on any CPU.
+  # pulling either tag serves the right image on any CPU.
   merge:
     needs: [build]
     runs-on: ubuntu-24.04
@@ -102,8 +102,9 @@ jobs:
         working-directory: ${{ runner.temp }}/digests
         run: |
           docker buildx imagetools create \
-            -t ${{ env.IMAGE }}:${{ github.event.release.tag_name }} \
+            -t ${{ env.IMAGE }}:latest \
+            -t ${{ env.IMAGE }}:${{ github.sha }} \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
       - name: Inspect image
-        run: docker buildx imagetools inspect ${{ env.IMAGE }}:${{ github.event.release.tag_name }}
+        run: docker buildx imagetools inspect ${{ env.IMAGE }}:latest
