@@ -9,6 +9,7 @@ type
   NoSessionsError* = object of CatchableError
   InternalError* = object of CatchableError
   BadClientError* = object of CatchableError
+  TimelineUnavailableError* = object of CatchableError
   AgeRestrictedProfileError* = object of CatchableError
 
   TimelineKind* {.pure.} = enum

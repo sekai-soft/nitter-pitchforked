@@ -20,13 +20,24 @@ proc isAgeRestrictedProfileResponse*(js: JsonNode): bool =
     return false
 
   let message = userResult{"message"}.getStr
-  "age-restricted" in message or
-    (message.len == 0 and userResult{"reason"}.getStr.len == 0)
+  "age-restricted" in message
 
 proc isAgeRestrictedProfileResponse*(body: string): bool =
   if not body.startsWith('{'): return false
   try:
     result = parseJson(body).isAgeRestrictedProfileResponse
+  except:
+    return false
+
+proc isUserTimelineUnavailable*(js: JsonNode; endpoint: string): bool =
+  if endpoint != graphUserTweetsV2 or js.kind != JObject: return false
+  let userResult = js{"data", "user_result", "result"}
+  userResult{"__typename"}.getStr == "UserUnavailable"
+
+proc isUserTimelineUnavailable*(body, endpoint: string): bool =
+  if not body.startsWith('{'): return false
+  try:
+    result = parseJson(body).isUserTimelineUnavailable(endpoint)
   except:
     return false
 
@@ -214,7 +225,11 @@ template fetchImpl(result, fetchBody) {.dirty.} =
     raise e
   except AgeRestrictedProfileError as e:
     raise e
+  except TimelineUnavailableError as e:
+    raise e
   except NoSessionsError as e:
+    raise e
+  except RateLimitError as e:
     raise e
   except OSError as e:
     raise e
@@ -240,6 +255,11 @@ template retry(requestBody) {.dirty.} =
         if session.isNil:
           raise
         echo "[sessions] Age restricted, retrying ", req.endpoint(session),
+             ", session: ", session.pretty
+      except TimelineUnavailableError:
+        if session.isNil:
+          raise
+        echo "[sessions] Timeline unavailable, retrying ", req.endpoint(session),
              ", session: ", session.pretty
       except NoSessionsError:
         raise
@@ -276,6 +296,11 @@ proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
         echo resp.status, ": ", body, " --- url: ", url, ", session: ", session.pretty
         result = newJNull()
 
+      if result.isUserTimelineUnavailable(req.endpoint(session)):
+        echo "[sessions] Timeline unavailable, retrying ", req.endpoint(session),
+             ", session: ", session.pretty
+        raise newException(TimelineUnavailableError, "timeline unavailable")
+
       if result.isAgeRestrictedProfileResponse:
         session.setAgeRestricted()
         raise ageRestrictedProfileError()
@@ -292,6 +317,11 @@ proc fetchRaw*(req: ApiReq): Future[string] {.async.} =
     let url = req.toUrl(session.kind)
 
     fetchImpl result:
+      if result.isUserTimelineUnavailable(req.endpoint(session)):
+        echo "[sessions] Timeline unavailable, retrying ", req.endpoint(session),
+             ", session: ", session.pretty
+        raise newException(TimelineUnavailableError, "timeline unavailable")
+
       if result.isAgeRestrictedProfileResponse:
         session.setAgeRestricted()
         raise ageRestrictedProfileError()
