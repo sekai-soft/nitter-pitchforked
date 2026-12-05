@@ -62,24 +62,27 @@ proc fetchProfile*(after: string; query: Query; skipRail=false): Future[Profile]
   if query.kind in {posts, replies} and after.startsWith("scroll"):
     after.setLen 0
 
-  let
-    rail =
-      skipIf(skipRail or query.kind == QueryKind.media, @[]):
-        getCachedPhotoRail(userId)
+  let user = await getCachedUser(name)
+  let info = getCachedAccountInfo(name, fetch=false)
 
-    user = getCachedUser(name)
-    info = getCachedAccountInfo(name, fetch=false)
+  try:
+    result =
+      case query.kind
+      of posts: await getGraphUserTweets(userId, TimelineKind.tweets, after)
+      of replies: await getGraphUserTweets(userId, TimelineKind.replies, after)
+      of media: await getGraphUserTweets(userId, TimelineKind.media, after)
+      of QueryKind.articles: await getGraphUserTweets(userId, TimelineKind.articles, after)
+      else: Profile(tweets: await getGraphTweetSearch(query, after))
+  except TimelineUnavailableError:
+    if not user.protected:
+      raise
+    result = Profile()
 
-  result =
-    case query.kind
-    of posts: await getGraphUserTweets(userId, TimelineKind.tweets, after)
-    of replies: await getGraphUserTweets(userId, TimelineKind.replies, after)
-    of media: await getGraphUserTweets(userId, TimelineKind.media, after)
-    of QueryKind.articles: await getGraphUserTweets(userId, TimelineKind.articles, after)
-    else: Profile(tweets: await getGraphTweetSearch(query, after))
-
-  result.user = await user
-  result.photoRail = await rail
+  result.user = user
+  result.photoRail = if skipRail or query.kind == QueryKind.media or user.protected:
+                       @[]
+                     else:
+                       await getCachedPhotoRail(userId)
   result.accountInfo = await info
 
   result.tweets.query = query

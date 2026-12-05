@@ -243,6 +243,7 @@ template fetchImpl(result, fetchBody) {.dirty.} =
 template retry(requestBody) {.dirty.} =
   var session: Session
   var retrySuccess = false
+  var lastTimelineUnavailableError: ref TimelineUnavailableError
   for i in 0 ..< maxRetries:
     for sessionIndex in 0 ..< sessionCount():
       session = nil
@@ -256,7 +257,8 @@ template retry(requestBody) {.dirty.} =
           raise
         echo "[sessions] Age restricted, retrying ", req.endpoint(session),
              ", session: ", session.pretty
-      except TimelineUnavailableError:
+      except TimelineUnavailableError as error:
+        lastTimelineUnavailableError = error
         if session.isNil:
           raise
         echo "[sessions] Timeline unavailable, retrying ", req.endpoint(session),
@@ -281,6 +283,8 @@ template retry(requestBody) {.dirty.} =
       await sleepAsync(retryDelayMs)
 
   if not retrySuccess:
+    if lastTimelineUnavailableError != nil:
+      raise lastTimelineUnavailableError
     raise rateLimitError()
 
 proc fetch*(req: ApiReq): Future[JsonNode] {.async.} =
