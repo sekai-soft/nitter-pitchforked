@@ -37,6 +37,8 @@ proc timelineRss*(req: Request; cfg: Config; query: Query; prefs: Prefs): Future
 
   if profile.user.suspended:
     return Rss(feed: profile.user.username, cursor: "suspended")
+  if profile.user.protected:
+    return Rss(feed: profile.user.username, cursor: "protected")
 
   if profile.user.fullname.len > 0:
     let rss = renderTimelineRss(profile, cfg, prefs, multi=(names.len > 1))
@@ -52,6 +54,8 @@ template respRss*(rss, page) =
     resp Http404, showError(page & info & "not found", cfg)
   elif rss.cursor.len == 9 and rss.cursor == "suspended":
     resp Http404, showError(getSuspended(@"name"), cfg)
+  elif rss.cursor == "protected":
+    resp Http403, showError("This account's posts are protected. Only approved followers can see @" & @"name" & "'s posts.", cfg)
 
   let headers = {"Content-Type": "application/rss+xml; charset=utf-8",
                  "Min-Id": rss.cursor}
