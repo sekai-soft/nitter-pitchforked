@@ -210,8 +210,11 @@ ${renderRssTweet(quoteTweet, cfg, prefs)}
 #    if userId.len > 0 and tweet.user.id != userId: continue
 #    end if
 #
-#    let retweet = if tweet.retweet.isSome: tweet.user.username else: ""
-#    let tweet = if retweet.len > 0: tweet.retweet.get else: tweet
+#    # A shared video has source attribution instead of a retweeted post.
+#    let retweet = if tweet.retweet.isSome or tweet.attribution.isSome:
+#                    tweet.user.username
+#                  else: ""
+#    let tweet = if tweet.retweet.isSome: tweet.retweet.get else: tweet
 #    let link = getLink(tweet)
 #    if link in links: continue
 #    end if
